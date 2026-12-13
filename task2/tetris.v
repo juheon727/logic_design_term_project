@@ -1,3 +1,480 @@
+/*
+ * Logic Design - Term Project
+ * Tetris Player Implementation
+ *
+ * ============================================================
+ * 1. BOARD REPRESENTATION
+ * ============================================================
+ *
+ * The game board consists of 20 rows and 10 columns.
+ * Both row and column indices start at 0.
+ *
+ *             10 columns
+ *          +--------------+
+ *          |              |
+ *          |              |
+ *          |              |
+ * 20 rows  |              |
+ *          |              |
+ *          |              |
+ *          +--------------+
+ *
+ * Objective:
+ *   Maximize the line-clear score for the designated sequence
+ *   of tetrominoes.
+ *
+ *   The actual score is calculated nonlinearly with respect
+ *   to the number of lines cleared by a single tetromino drop.
+ *
+ * ============================================================
+ * 2. BASELINE RTL
+ * ============================================================
+ *
+ * The baseline RTL provides several utility functions.
+ *
+ * shape16(tt, r):
+ *   Inputs:
+ *     tt : tile type (4 bits)
+ *     r  : rotation (2 bits)
+ *
+ *   Output:
+ *     16-bit representation of a 4x4 tetromino pattern.
+ *
+ *   The pattern is generated through combinational logic.
+ *
+ * General strategy:
+ *   1. Read the entire board.
+ *   2. Store the board internally.
+ *   3. Evaluate possible tetromino placements.
+ *   4. Select the best placement based on a heuristic.
+ */
+
+
+/*
+ * ============================================================
+ * 3. BIT ORDER AND COORDINATE REPRESENTATION
+ * ============================================================
+ *
+ * The player receives each board row as a 10-bit vector.
+ *
+ *       MSB                         LSB
+ *        9                           0
+ *       +-----------------------------+
+ *       |                             |
+ *       +-----------------------------+
+ *        ^                           ^
+ *      col 0                       col 9
+ *
+ * The column value represents the absolute horizontal
+ * position measured from the left boundary.
+ *
+ * Negative horizontal offsets are represented using
+ * 4-bit two's complement:
+ *
+ *     14 (1110) -> -2
+ *     15 (1111) -> -1
+ *
+ * To decode the incoming row correctly for internal
+ * processing, the row bit order must be reversed.
+ *
+ * rev10(row):
+ *   Reverses the bit order of the 10-bit input row.
+ *
+ * Occupancy representation:
+ *   1 : occupied cell
+ *   0 : unoccupied cell
+ *
+ * wall_row(row):
+ *   Returns a 16-bit row padded with three occupied
+ *   cells on both the left and right boundaries.
+ *
+ *       +-----+--------------------+-----+
+ *       | 111 |    10-bit row      | 111 |
+ *       +-----+--------------------+-----+
+ *
+ * These additional bits represent the walls.
+ */
+
+
+/*
+ * ============================================================
+ * 4. TETROMINO REPRESENTATION
+ * ============================================================
+ *
+ * Every tetromino fits inside a 4x4 bounding box,
+ * regardless of its rotation.
+ *
+ *          +---+---+---+---+
+ *      0   |   |   |   |   |
+ *          +---+---+---+---+
+ *      1   |   |   |   |   |
+ *          +---+---+---+---+
+ *      2   |   |   |   |   |
+ *          +---+---+---+---+
+ *      3   |   |   |   |   |
+ *          +---+---+---+---+
+ *
+ * The 4x4 pattern is flattened into a 16-bit vector.
+ *
+ * To access the dy-th row, where dy is a 2-bit value,
+ * the following Verilog indexed part-select is used:
+ *
+ *     nib = shp[dy * 4 +: 4];
+ *
+ * This accesses:
+ *
+ *     shp[dy * 4 + 3 : dy * 4]
+ *
+ * piece_row():
+ *   Extracts the dy-th row of the tetromino pattern
+ *   and shifts it to the desired horizontal position.
+ *
+ *   A base shift of 3 is required to account for the
+ *   wall padding in the internal board representation.
+ *
+ * fits(x, y):
+ *   Determines whether the tetromino can be placed
+ *   at the specified (x, y) coordinate.
+ *
+ *     x : column coordinate
+ *     y : row coordinate
+ *
+ * popcnt10(row):
+ *   Counts the number of occupied cells in a 10-bit row,
+ *   i.e., the number of bits whose value is 1.
+ */
+
+
+/*
+ * ============================================================
+ * 5. HEURISTIC EVALUATION
+ * ============================================================
+ *
+ * The heuristic score is calculated through combinational
+ * logic using the following board characteristics:
+ *
+ * sum_h:
+ *   Sum of the heights of all columns.
+ *
+ * bump:
+ *   Sum of absolute height differences between adjacent
+ *   columns.
+ *
+ * holes:
+ *   Number of unoccupied cells below the highest occupied
+ *   cell of each column.
+ *
+ *     holes = sum_h - filled
+ *
+ * lines:
+ *   Number of lines cleared by the candidate placement.
+ *
+ * Although the actual game score is nonlinear, the
+ * line-clear contribution to the heuristic is linear.
+ *
+ * The underlying strategy prioritizes sustaining the game
+ * over deliberately pursuing simultaneous line clears.
+ *
+ * A one-step greedy algorithm is considered a reasonable
+ * heuristic when the primary objective is game survival.
+ */
+
+
+/*
+ * ============================================================
+ * 6. FINITE STATE MACHINE
+ * ============================================================
+ *
+ * The Tetris player is implemented using an FSM consisting
+ * of the following eight states:
+ *
+ *     IDLE
+ *     READ
+ *     CAND
+ *     DROP
+ *     SCAN
+ *     SCORE
+ *     NEXT
+ *     OUT
+ */
+
+
+/*
+ * IDLE STATE
+ * ------------------------------------------------------------
+ *
+ * Waits until the host provides a valid tile.
+ *
+ * State transitions:
+ *
+ *     host_ready  -> READ
+ *     !host_ready -> IDLE
+ */
+
+
+/*
+ * READ STATE
+ * ------------------------------------------------------------
+ *
+ * Reads the board rows sequentially and stores them
+ * in the internal board representation.
+ *
+ * State transitions:
+ *
+ *     row != 19 -> READ
+ *     row == 19 -> CAND
+ */
+
+
+/*
+ * CAND STATE
+ * ------------------------------------------------------------
+ *
+ * Determines whether the current candidate tetromino
+ * placement is initially valid.
+ *
+ * Candidate placement is determined by the current
+ * horizontal coordinate and rotation.
+ *
+ * State transitions:
+ *
+ *     fits  -> DROP
+ *     !fits -> NEXT
+ *
+ * Additional placement restrictions, if applicable,
+ * should be considered at this stage.
+ */
+
+
+/*
+ * DROP STATE
+ * ------------------------------------------------------------
+ *
+ * Determines whether the current tetromino can descend
+ * further without colliding with the board.
+ *
+ * If further descent is possible:
+ *
+ *     cand_y = cand_y + 1;
+ *
+ * Otherwise, the current landing position is finalized
+ * and the FSM proceeds to SCAN.
+ *
+ * State transitions:
+ *
+ *     can_drop  -> DROP
+ *     !can_drop -> SCAN
+ */
+
+
+/*
+ * SCAN STATE
+ * ------------------------------------------------------------
+ *
+ * Scans the resulting board with the candidate tetromino
+ * placed at its landing position.
+ *
+ * Accumulates the following information:
+ *
+ *     - Number of cleared rows
+ *     - Number of retained rows
+ *     - Number of occupied cells
+ *     - Height of each column
+ *
+ * Column heights are calculated using the number of
+ * retained rows, accounting for line removal.
+ *
+ * State transitions:
+ *
+ *     scan_r >  0 -> SCAN
+ *     scan_r == 0 -> SCORE
+ */
+
+
+/*
+ * SCORE STATE
+ * ------------------------------------------------------------
+ *
+ * Evaluates the heuristic score of the current candidate.
+ *
+ * Updates the best score and corresponding placement
+ * when the current candidate is preferable.
+ *
+ * State transition:
+ *
+ *     SCORE -> NEXT
+ */
+
+
+/*
+ * NEXT STATE
+ * ------------------------------------------------------------
+ *
+ * Iterates through all candidate placements using a
+ * nested-loop structure.
+ *
+ *     Outer loop : rotation
+ *     Inner loop : horizontal coordinate
+ *
+ * Conceptual iteration:
+ *
+ *     for (rot = 0; rot < 4; rot++)
+ *         for (x = X_MIN; x <= X_MAX; x++)
+ *             evaluate_candidate(x, rot);
+ *
+ * Candidate enumeration is complete when:
+ *
+ *     cand_x   == X_MAX
+ *     cand_rot == 3
+ *
+ * State transitions:
+ *
+ *     candidates_remaining -> CAND
+ *     enumeration_complete -> OUT
+ */
+
+
+/*
+ * OUT STATE
+ * ------------------------------------------------------------
+ *
+ * Writes the selected placement to the output signals
+ * and exposes them to the host.
+ *
+ * Output signals:
+ *
+ *     col
+ *     rotation
+ *     set_tile
+ *
+ * Waits for the host handshake before returning to IDLE.
+ *
+ * State transitions:
+ *
+ *     !host_ready -> OUT
+ *     host_ready  -> IDLE
+ */
+
+
+/*
+ * ============================================================
+ * 7. FSM TRANSITION DIAGRAM
+ * ============================================================
+ *
+ *                   +--------+
+ *                   |  IDLE  |<------+
+ *                   +--------+       |
+ *                       |            |
+ *                  host_ready        |
+ *                       |            |
+ *                   +--------+       |
+ *                   |  READ  |       |
+ *                   +--------+       |
+ *                       |            |
+ *                   row == 19        |
+ *                       |            |
+ *              +--->+--------+       |
+ *              |    |  CAND  |       |
+ *              |    +--------+       |
+ *              |      |    |         |
+ *              |    fits   |         |
+ *              |      |   !fits      |
+ *              |      v    |         |
+ *              |    +------+--+      |
+ *              |    |  DROP   |      |
+ *              |    +---------+      |
+ *              |        |  |         |
+ *              |        |  +--+      |
+ *              |        |     |      |
+ *              |        |<----+      |
+ *              |        | can_drop   |
+ *              |        |            |
+ *              |    !can_drop        |
+ *              |        |            |
+ *              |    +--------+       |
+ *              |    |  SCAN  |       |
+ *              |    +--------+       |
+ *              |        |            |
+ *              |    scan_r == 0      |
+ *              |        |            |
+ *              |    +--------+       |
+ *              |    | SCORE  |       |
+ *              |    +--------+       |
+ *              |        |            |
+ *              |    +--------+       |
+ *              +----|  NEXT  |       |
+ *       remaining   +--------+       |
+ *                       |            |
+ *                    complete        |
+ *                       |            |
+ *                   +--------+       |
+ *                   |  OUT   |-------+
+ *                   +--------+   host_ready
+ *
+ * Host-facing states:
+ *     IDLE, READ, OUT
+ *
+ * Internal candidate evaluation states:
+ *     CAND, DROP, SCAN, SCORE, NEXT
+ *
+ * ============================================================
+ */
+
+ /*
+ * ============================================================
+ * 8. SHAPE ENCODING AND ALGORITHM EXTENSIBILITY
+ * ============================================================
+ *
+ * The output of shape16() is represented as a 16-bit integer.
+ * Each bit corresponds to a cell within the 4x4 bounding box.
+ *
+ * Bit index mapping:
+ *
+ *          +----+----+----+----+
+ *          |  0 |  1 |  2 |  3 |
+ *          +----+----+----+----+
+ *          |  4 |  5 |  6 |  7 |
+ *          +----+----+----+----+
+ *          |  8 |  9 | 10 | 11 |
+ *          +----+----+----+----+
+ *          | 12 | 13 | 14 | 15 |
+ *          +----+----+----+----+
+ *
+ * Occupancy representation:
+ *
+ *     0 : unoccupied cell
+ *     1 : occupied cell
+ *
+ * When represented using hexadecimal notation, the pattern
+ * follows the conceptual Verilog format:
+ *
+ *     16'hr3r2r1r0
+ *
+ * Each hexadecimal digit represents one row of the pattern.
+ *
+ *     r0 : bits [3:0]
+ *     r1 : bits [7:4]
+ *     r2 : bits [11:8]
+ *     r3 : bits [15:12]
+ *
+ * Algorithm extensibility:
+ *
+ *   1. Introduction of a new shape:
+ *
+ *      Modify the shape16() function to accommodate the
+ *      new shape and its corresponding rotation patterns.
+ *
+ *   2. Introduction of placement restrictions:
+ *
+ *      Filter forbidden candidate placements at the CAND
+ *      state before proceeding to the DROP state.
+ *
+ * The baseline algorithm is already sufficiently effective
+ * for the purpose of sustaining the game.
+ *
+ * ============================================================
+ */
+
 // =====================================================================
 //  Tetris Player - task2 베이스라인 (간략화 버전)
 //
@@ -204,14 +681,17 @@ module tetris(
 
     // S_SCORE에서 쓰는 조합 논리: 높이 합, 구멍 수, 울퉁불퉁함, 최종 점수
     reg [7:0]  sum_h;
+    // reg [7:0] or_h;
     reg [7:0]  holes;
     reg [7:0]  bump;
     reg signed [16:0] score;
     integer c;
     always @(*) begin
         sum_h = 8'd0;
+        // or_h = 8'd0;
         bump  = 8'd0;
         for (c = 0; c < 10; c = c + 1) sum_h = sum_h + height[c];
+        // for (c = 0; c < 10; c = c + 1) or_h = or_h | height[c];
         for (c = 0; c < 9; c = c + 1)
             bump = bump + ((height[c] > height[c+1]) ? height[c] - height[c+1]
                                                      : height[c+1] - height[c]);
