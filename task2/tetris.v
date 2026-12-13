@@ -23,8 +23,7 @@
  *   Maximize the line-clear score for the designated sequence
  *   of tetrominoes.
  *
- *   The actual score is calculated nonlinearly with respect
- *   to the number of lines cleared by a single tetromino drop.
+ *   The host counts each cleared row once, including multi-line clears.
  *
  * ============================================================
  * 2. BASELINE RTL
@@ -169,14 +168,18 @@
  * lines:
  *   Number of lines cleared by the candidate placement.
  *
- * Although the actual game score is nonlinear, the
- * line-clear contribution to the heuristic is linear.
+ * wells:
+ *   Total excess depth of single-column wells after line removal.
+ *   A one-cell dip is easy to fill. Deeper slots restrict which
+ *   pieces can be played without sealing empty space underneath.
  *
- * The underlying strategy prioritizes sustaining the game
- * over deliberately pursuing simultaneous line clears.
+ * landing:
+ *   Height of the lowest occupied cell of the piece above the
+ *   floor before clearing rows. Prefer filling low areas.
  *
- * A one-step greedy algorithm is considered a reasonable
- * heuristic when the primary objective is game survival.
+ * At a fixed turn, sum_h = (previous blocks + 4) - 10*lines + holes.
+ * Scoring sum_h as well would implicitly reward each line ten times
+ * its weight. Instead, price holes and lines independently.
  */
 
 
@@ -485,10 +488,7 @@
 //         - 그 위치에 놓았을 때의 맵을 평가해 점수를 계산
 //    3. 점수가 가장 높은 (회전, 열)을 Host에게 전달
 //
-//  평가 점수 = 76*지운 줄 - 51*높이 합 - 36*구멍 수 - 18*울퉁불퉁함
-//    - 높이 합      : 각 열의 높이를 모두 더한 값
-//    - 구멍 수      : 위에 블록이 있는데 비어 있는 칸의 수
-//    - 울퉁불퉁함   : 이웃한 두 열의 높이 차를 모두 더한 값
+//  평가 점수 = 8*지운 줄 - 48*구멍 수 - 5*울퉁불퉁함 - 16*우물 초과 깊이 - 8*착지 높이
 //
 //  좌표 규칙
 //    - board[r][c] : r번째 행(0=맨 위, 19=맨 아래), c번째 열(0=왼쪽, 9=오른쪽). 1이면 블록 있음
@@ -679,28 +679,47 @@ module tetris(
     // S_SCAN에서 보는 행 (타일을 놓은 뒤)
     wire [9:0] cur_row = placed_row(shp, cand_x, cand_y, scan_r);
 
-    // S_SCORE에서 쓰는 조합 논리: 높이 합, 구멍 수, 울퉁불퉁함, 최종 점수
-    reg [7:0]  sum_h;
-    // reg [7:0] or_h;
-    reg [7:0]  holes;
-    reg [7:0]  bump;
+    // The 4x4 box may have empty rows at the bottom. Count only the
+    // rows below the lowest occupied cell (zero for a floor landing).
+    wire [5:0] bottom_offset = (|shp[15:12]) ? 6'd3 :
+                               (|shp[11:8])  ? 6'd2 : 6'd1;
+    wire [5:0] landing = 6'd19 - cand_y - bottom_offset;
+
+    // Use the lower rim of a well. At either edge the wall acts as
+    // a full-height neighbor. Ignore the first cell of each dip.
+    function [4:0] well_penalty;
+        input [4:0] left_h, center_h, right_h;
+        reg [4:0] rim;
+        begin
+            rim = (left_h < right_h) ? left_h : right_h;
+            well_penalty = (rim > center_h) ? rim - center_h - 5'd1 : 5'd0;
+        end
+    endfunction
+
+    // S_SCORE uses the compacted skyline from S_SCAN. Each sum fits
+    // in 8 bits (10 columns of at most 20 rows).
+    reg [7:0] sum_h, holes, bump, wells;
     reg signed [16:0] score;
     integer c;
     always @(*) begin
         sum_h = 8'd0;
-        // or_h = 8'd0;
         bump  = 8'd0;
-        for (c = 0; c < 10; c = c + 1) sum_h = sum_h + height[c];
-        // for (c = 0; c < 10; c = c + 1) or_h = or_h | height[c];
+        wells = {3'd0, well_penalty(5'd20, height[0], height[1])}
+              + {3'd0, well_penalty(height[8], height[9], 5'd20)};
+        for (c = 0; c < 10; c = c + 1)
+            sum_h = sum_h + {3'd0, height[c]};
         for (c = 0; c < 9; c = c + 1)
             bump = bump + ((height[c] > height[c+1]) ? height[c] - height[c+1]
                                                      : height[c+1] - height[c]);
-        // 열 높이 합 - 실제 블록 수 = 블록 아래에 갇힌 빈칸 수
+        for (c = 1; c < 9; c = c + 1)
+            wells = wells + {3'd0, well_penalty(height[c-1], height[c], height[c+1])};
+
         holes = sum_h - filled;
-        score = $signed({14'd0, lines}) * 17'sd76
-              - $signed({9'd0, sum_h})  * 17'sd51
-              - $signed({9'd0, holes})  * 17'sd36
-              - $signed({9'd0, bump})   * 17'sd18;
+        score = $signed({14'd0, lines})   * 17'sd8
+              - $signed({9'd0, holes})    * 17'sd48
+              - $signed({9'd0, bump})     * 17'sd5
+              - $signed({9'd0, wells})    * 17'sd16
+              - $signed({11'd0, landing}) * 17'sd8;
     end
 
     integer i;
