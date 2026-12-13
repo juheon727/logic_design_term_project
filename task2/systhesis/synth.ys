@@ -1,0 +1,6 @@
+read_verilog ../tetris.v
+synth -top tetris
+
+tee -q -o dfflibmap.log dfflibmap -liberty ../../lib/sky130_fd_sc_hd__tt_025C_1v80.lib
+tee -q -o abc.log abc -liberty ../../lib/sky130_fd_sc_hd__tt_025C_1v80.lib
+tee -o stat.txt stat -liberty ../../lib/sky130_fd_sc_hd__tt_025C_1v80.lib
